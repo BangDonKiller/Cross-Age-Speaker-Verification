@@ -49,7 +49,7 @@ RANDOM_SEED = 42
 
 OUTPUT_DIR = Path("logs/cross_gap_moe")
 OUTPUT_CSV = OUTPUT_DIR / "router_weight_vs_age_gap.csv"
-OUTPUT_PLOT = OUTPUT_DIR / "router_weight_vs_age_gap.png"
+OUTPUT_PLOT = OUTPUT_DIR / "router_weight_vs_age_gap.svg"
 
 
 def build_model(device: torch.device) -> CrossGapEnsemble:
@@ -216,7 +216,7 @@ def plot_router_weight_vs_age_gap(df: pd.DataFrame, output_path: Path) -> None:
     plt.legend(loc="best", fontsize=9, framealpha=0.9)
     plt.tight_layout()
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    plt.savefig(output_path, dpi=200)
+    plt.savefig(output_path, format="svg")
     plt.close()
 
 

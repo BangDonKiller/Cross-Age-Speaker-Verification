@@ -213,9 +213,18 @@ def plot_regression_comparison(results_per_exp, exp_labels, output_plot, title, 
         r2 = 1.0 - ss_res / (ss_tot + 1e-12)
         corr = float(np.corrcoef(age_np, cos_np)[0, 1]) if np.std(age_np) > 1e-12 and np.std(cos_np) > 1e-12 else float("nan")
 
+        # Select one point nearest the fitted trend from each age-gap range.
+        sorted_indices = np.argsort(age_np)
+        index_groups = np.array_split(sorted_indices, min(200, len(sorted_indices)))
+        representative_indices = [
+            group[np.argmin(np.abs(cos_np[group] - poly(age_np[group])))]
+            for group in index_groups
+            if len(group) > 0
+        ]
+
         plt.scatter(
-            age_np,
-            cos_np,
+            age_np[representative_indices],
+            cos_np[representative_indices],
             color=colors[idx % len(colors)],
             alpha=0.25,
             s=18,
@@ -382,14 +391,14 @@ if __name__ == "__main__":
         EXP_LABELS,
         OUTPUT_PLOT,
         f"{DATASET_NAME} Negative Pairs: Regression Comparison",
-        subtitle="Different speaker pairs with varying age gaps",
+        # subtitle="Different speaker pairs with varying age gaps",
     )
     plot_regression_comparison(
         results_per_exp_pos,
         EXP_LABELS,
         OUTPUT_PLOT_POS,
         f"{DATASET_NAME} Positive Pairs: Regression Comparison",
-        subtitle="Same speaker pairs (age gap = 0 in most cases)",
+        # subtitle="Same speaker pairs (age gap = 0 in most cases)",
     )
 
     print("\n" + "=" * 100)

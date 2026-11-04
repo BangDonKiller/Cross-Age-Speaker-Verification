@@ -28,10 +28,12 @@ from tqdm import tqdm
 
 from data.vox1_loader import PairwiseDataset
 from model.disentangled_model.siamese_network import SiameseNetwork
-from params.param import DATASET_INFO, DEVICE
+from params.param import DATASET_INFO
 from tool.EER import compute_eer
 
 warnings.filterwarnings("ignore")
+
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # ==========================================
 # 設定
@@ -161,7 +163,7 @@ def draw_complementary_error_scatter(
     plt.title("Score Distribution of Complementary Errors")
     plt.legend()
     plt.tight_layout()
-    plt.savefig(str(output_path), dpi=150)
+    plt.savefig(str(output_path), format="svg")
     plt.close()
     print(f"\n互補錯誤散點圖已儲存: {output_path}")
 
@@ -171,10 +173,32 @@ def pairwise_iou(set_a: set, set_b: set) -> float:
     return len(set_a & set_b) / union if union > 0 else 0.0
 
 
-def draw_venn3(error_sets: dict, output_path: Path) -> None:
-    """使用 matplotlib-venn 畫三圓文氏圖"""
+def add_all_correct_box(ax, all_correct: int) -> None:
+    """用外框包住文氏圖，並標示所有專家都判對的樣本數。"""
+    from matplotlib.patches import Rectangle
+
+    ax.add_patch(
+        Rectangle(
+            (0.0, 0.0), 1.0, 1.0,
+            transform=ax.transAxes, fill=False, edgecolor="black",
+            linewidth=1.5, clip_on=False,
+        )
+    )
+    ax.text(
+        0.97, 0.03, f"All experts correct: {all_correct}",
+        transform=ax.transAxes, ha="right", va="bottom", fontsize=11,
+    )
+
+
+def draw_venn3(
+    error_sets: dict,
+    all_correct: int,
+    output_path: Path,
+) -> None:
+    """使用等大小圓形畫三集合文氏圖，並列出正確分類數量。"""
     try:
         from matplotlib_venn import venn3
+        from matplotlib_venn.layout.venn3 import DefaultLayoutAlgorithm
     except ImportError:
         print("[警告] 找不到 matplotlib-venn，請執行: pip install matplotlib-venn")
         return
@@ -182,34 +206,55 @@ def draw_venn3(error_sets: dict, output_path: Path) -> None:
     labels = list(error_sets.keys())
     A, B, C = [error_sets[k] for k in labels]
 
-    fig, ax = plt.subplots(figsize=(9, 7))
-    venn3([A, B, C], set_labels=labels, ax=ax)
-    ax.set_title(
+    fig, venn_ax = plt.subplots(figsize=(9, 8))
+    venn3(
+        [A, B, C],
+        set_labels=labels,
+        ax=venn_ax,
+        layout_algorithm=DefaultLayoutAlgorithm(
+            fixed_subset_sizes=(1, 1, 1, 1, 1, 1, 1)
+        ),
+    )
+    add_all_correct_box(venn_ax, all_correct)
+    fig.suptitle(
         "Venn Diagram of Hard Error Pairs\n(Small / Medium / Large Expert on Vox-O)",
         fontsize=13,
     )
-    plt.tight_layout()
-    plt.savefig(str(output_path), dpi=150)
+    fig.tight_layout(rect=[0, 0, 1, 0.92])
+    plt.savefig(str(output_path), format="svg")
     plt.close()
     print(f"\n文氏圖已儲存: {output_path}")
 
 
-def draw_venn2(error_sets: dict, label_a: str, label_b: str, output_path: Path) -> None:
+def draw_venn2(
+    error_sets: dict,
+    all_correct: int,
+    label_a: str,
+    label_b: str,
+    output_path: Path,
+) -> None:
     """使用 matplotlib-venn 畫雙圓文氏圖（僅兩個可用 expert 時）"""
     try:
         from matplotlib_venn import venn2
+        from matplotlib_venn.layout.venn2 import DefaultLayoutAlgorithm
     except ImportError:
         print("[警告] 找不到 matplotlib-venn，請執行: pip install matplotlib-venn")
         return
 
-    fig, ax = plt.subplots(figsize=(8, 6))
-    venn2([error_sets[label_a], error_sets[label_b]], set_labels=[label_a, label_b], ax=ax)
-    ax.set_title(
+    fig, venn_ax = plt.subplots(figsize=(8, 7))
+    venn2(
+        [error_sets[label_a], error_sets[label_b]],
+        set_labels=[label_a, label_b],
+        ax=venn_ax,
+        layout_algorithm=DefaultLayoutAlgorithm(fixed_subset_sizes=(1, 1, 1)),
+    )
+    add_all_correct_box(venn_ax, all_correct)
+    fig.suptitle(
         f"Venn Diagram of Hard Error Pairs\n({label_a} vs {label_b} Expert on Vox-O)",
         fontsize=13,
     )
-    plt.tight_layout()
-    plt.savefig(str(output_path), dpi=150)
+    fig.tight_layout(rect=[0, 0, 1, 0.92])
+    plt.savefig(str(output_path), format="svg")
     plt.close()
     print(f"\n文氏圖已儲存: {output_path}")
 
@@ -218,6 +263,10 @@ def draw_venn2(error_sets: dict, label_a: str, label_b: str, output_path: Path) 
 # 主程式
 # ==========================================
 def main():
+    print(f"使用裝置: {DEVICE}")
+    if DEVICE.type == "cuda":
+        print(f"GPU: {torch.cuda.get_device_name(DEVICE)}")
+
     print("載入測試資料集 (Vox-O)...")
     test_loader = build_test_loader()
 
@@ -311,14 +360,28 @@ def main():
             medium_scores=med_scores_for_the_69,
             small_threshold=eer_info["small"]["threshold"],
             medium_threshold=eer_info["medium"]["threshold"],
-            output_path=OUTPUT_DIR / "medium_error_small_correct_scatter.png",
+            output_path=OUTPUT_DIR / "medium_error_small_correct_scatter.svg",
         )
 
     # ---- 繪製文氏圖 ----
+    total_pairs = len(labels_by_expert[available[0]])
+    all_correct = total_pairs - len(set().union(*error_sets.values()))
+    print(f"\n所有專家都判對的樣本數: {all_correct} / {total_pairs}")
+
     if len(available) >= 3:
-        draw_venn3(error_sets, OUTPUT_DIR / "venn_diagram_3experts.png")
+        draw_venn3(
+            error_sets,
+            all_correct,
+            OUTPUT_DIR / "venn_diagram_3experts.svg",
+        )
     else:
-        draw_venn2(error_sets, available[0], available[1], OUTPUT_DIR / "venn_diagram_2experts.png")
+        draw_venn2(
+            error_sets,
+            all_correct,
+            available[0],
+            available[1],
+            OUTPUT_DIR / "venn_diagram_2experts.svg",
+        )
 
 
 if __name__ == "__main__":

@@ -54,7 +54,7 @@ EXPERT_WEIGHTS: List[Tuple[str, str]] = [
 
 OUTPUT_DIR = Path("logs") / "gradual_acoustic_corruption"
 EER_SUMMARY_CSV = OUTPUT_DIR / f"{TEST_DATASET_VARIANT}_snr_eer_summary.csv"
-PLOT_PATH = OUTPUT_DIR / f"{TEST_DATASET_VARIANT}_snr_eer_curve.png"
+PLOT_PATH = OUTPUT_DIR / f"{TEST_DATASET_VARIANT}_snr_eer_curve.svg"
 
 
 def add_white_noise(waveform: torch.Tensor, snr_db: float, seed: int) -> torch.Tensor:
@@ -228,6 +228,14 @@ def plot_eer_curve(
 
 
 def main() -> None:
+	cuda_available = torch.cuda.is_available()
+	print(f"CUDA available: {cuda_available}")
+	print(f"Evaluation device: {DEVICE}")
+	if str(DEVICE).startswith("cuda") and cuda_available:
+		print(f"GPU: {torch.cuda.get_device_name(torch.device(DEVICE))}")
+	else:
+		print("CUDA is not in use; evaluation will run on CPU.")
+
 	print(f"測試集: {TEST_DATASET_NAME}/{TEST_DATASET_VARIANT}")
 	print(f"SNR levels: {SNR_LEVELS}")
 
