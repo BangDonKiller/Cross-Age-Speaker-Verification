@@ -3,7 +3,7 @@ Bootstrap 95% confidence interval analysis for CrossGapEnsemble (cross_gap_moe).
 
 Flow:
 1. Score every trial pair of each requested test set once (scores cached to CSV).
-2. For each trial, draw N_SAMPLES pairs WITH replacement and compute EER / minDCF.
+2. For each trial, draw N_SAMPLES pairs WITH replacement and compute EER.
 3. Repeat N_TRIALS times, then report mean, std and the 95% CI range
    (t-interval over trials, plus the empirical 2.5/97.5 percentile range).
 4. Save per-trial CSV, summary CSV and an SVG table (optionally with reference
@@ -15,9 +15,10 @@ DATASET_INFO["VoxCeleb1"]), or pass any such key on the command line.
 Usage:
     python -m analysis.confidence_interval
     python -m analysis.confidence_interval --datasets Vox-O Vox-E --trials 10 --samples 1000
+    python -m analysis.confidence_interval --ckpts path/to/seed1/best.pt path/to/seed42/best.pt
 
 reference_results.json format (optional):
-    [{"name": "Some Paper", "dataset": "Vox-O", "eer": 1.23, "min_dcf": 0.123}]
+    [{"name": "Some Paper", "dataset": "Vox-O", "eer": 1.23}]
 """
 
 from __future__ import annotations
@@ -39,18 +40,29 @@ from tqdm import tqdm
 from data.vox1_loader import PairwiseDataset as Vox1PairDataset
 from model.disentangled_model.dynamic_ensemble import CrossGapEnsemble, ExpertCheckpointPaths
 from params.param import DATASET_INFO, DEVICE
-from tool.EER import ComputeErrorRates, ComputeMinDcf, compute_eer
+from tool.EER import compute_eer
 
 warnings.filterwarnings("ignore", message=r".*torchaudio\.load_with_torchcodec.*", category=UserWarning)
 warnings.filterwarnings("ignore", message=r".*StreamingMediaDecoder has been deprecated.*", category=UserWarning)
 
 mpl.rcParams["svg.fonttype"] = "none"
+mpl.rcParams["font.sans-serif"] = [
+    "Microsoft JhengHei",
+    "Noto Sans CJK TC",
+    "PingFang TC",
+    "Noto Sans TC",
+    "SimHei",
+    "DejaVu Sans",
+]
+mpl.rcParams["axes.unicode_minus"] = False
 
-CKPT_PATH = Path("checkpoints/cross_gap_moe/exp2/cross_gap_moe_router_circle_seed42/best.pt")
+CKPT_PATHS = [
+    Path("checkpoints/cross_gap_moe/exp2/cross_gap_moe_router_circle_seed1/best.pt"),
+    Path("checkpoints/cross_gap_moe/exp2/cross_gap_moe_router_circle_seed2026/best.pt"),
+    Path("checkpoints/cross_gap_moe/exp2/cross_gap_moe_router_circle_seed42/best.pt"),
+]
 MODEL_NAME = "CrossGapMoE (ours)"
 SAME_LABEL_IS_ONE = True
-P_TARGET = 0.01
-
 N_TRIALS = 10
 N_SAMPLES = 1000
 RANDOM_SEED = 42
@@ -75,10 +87,10 @@ DATASET_REGISTRY: dict[str, TestSet] = {
     "Vox-O": TestSet("VoxCeleb1", "Vox-O"),
     # "Vox-E": TestSet("VoxCeleb1", "Vox-E"),
     # "Vox-H": TestSet("VoxCeleb1", "Vox-H"),
-    # "Vox-CA5": TestSet("VoxCeleb1", "Vox-CA5"),
-    # "Vox-CA10": TestSet("VoxCeleb1", "Vox-CA10"),
-    # "Vox-CA15": TestSet("VoxCeleb1", "Vox-CA15"),
-    # "Vox-CA20": TestSet("VoxCeleb1", "Vox-CA20"),
+    "Vox-CA5": TestSet("VoxCeleb1", "Vox-CA5"),
+    "Vox-CA10": TestSet("VoxCeleb1", "Vox-CA10"),
+    "Vox-CA15": TestSet("VoxCeleb1", "Vox-CA15"),
+    "Vox-CA20": TestSet("VoxCeleb1", "Vox-CA20"),
 }
 DEFAULT_DATASETS = ["Vox-O"]
 
@@ -139,11 +151,9 @@ def score_testset(model: CrossGapEnsemble, ts: TestSet, device: str, cache_csv: 
     return df
 
 
-def compute_metrics(scores: np.ndarray, labels: np.ndarray) -> tuple[float, float]:
+def compute_eer_percent(scores: np.ndarray, labels: np.ndarray) -> float:
     eer, _ = compute_eer(scores, labels)
-    fnrs, fprs, thresholds = ComputeErrorRates(scores, labels.tolist())
-    min_dcf, _ = ComputeMinDcf(fnrs, fprs, thresholds, p_target=P_TARGET, c_miss=1, c_fa=1)
-    return float(eer) * 100.0, float(min_dcf)
+    return float(eer) * 100.0
 
 
 def bootstrap(df: pd.DataFrame, n_trials: int, n_samples: int, seed: int) -> pd.DataFrame:
@@ -158,8 +168,8 @@ def bootstrap(df: pd.DataFrame, n_trials: int, n_samples: int, seed: int) -> pd.
             idx = rng.integers(0, len(scores), size=n_samples)
             if np.unique(labels[idx]).size == 2:
                 break
-        eer, dcf = compute_metrics(scores[idx], labels[idx])
-        rows.append({"trial": trial, "eer": eer, "min_dcf": dcf})
+        eer = compute_eer_percent(scores[idx], labels[idx])
+        rows.append({"trial": trial, "eer": eer})
     return pd.DataFrame(rows)
 
 
@@ -180,11 +190,15 @@ def interval(values: np.ndarray, confidence: float) -> dict:
     }
 
 
-def summarize(trials: pd.DataFrame, dataset: str, confidence: float) -> list[dict]:
-    out = []
-    for metric in ("eer", "min_dcf"):
-        out.append({"dataset": dataset, "metric": metric, **interval(trials[metric].to_numpy(), confidence)})
-    return out
+def summarize(trials: pd.DataFrame, dataset: str, confidence: float, global_metrics: dict) -> list[dict]:
+    return [
+        {
+            "dataset": dataset,
+            "metric": "eer",
+            "global": global_metrics["eer"],
+            **interval(trials["eer"].to_numpy(), confidence),
+        }
+    ]
 
 
 def load_references(path: Path) -> list[dict]:
@@ -196,35 +210,35 @@ def load_references(path: Path) -> list[dict]:
 
 def plot_table(summary: pd.DataFrame, refs: list[dict], output_path: Path, confidence: float) -> None:
     pct = int(round(confidence * 100))
-    header = ["Method", "Dataset", "EER (%)", f"EER {pct}% CI", "minDCF", f"minDCF {pct}% CI"]
+    header = [
+        "方法",
+        "測試集",
+        "等錯誤率 (%)",
+        f"等錯誤率 {pct}% 信賴區間",
+    ]
     rows: list[list[str]] = []
     highlight: list[int] = []
 
     for ds in summary["dataset"].unique():
         e = summary[(summary.dataset == ds) & (summary.metric == "eer")].iloc[0]
-        d = summary[(summary.dataset == ds) & (summary.metric == "min_dcf")].iloc[0]
         highlight.append(len(rows))
         rows.append(
             [
                 MODEL_NAME,
                 ds,
-                f"{e['mean']:.2f}",
+                f"{e['global']:.2f}",
                 f"[{e['ci_low']:.2f}, {e['ci_high']:.2f}]",
-                f"{d['mean']:.4f}",
-                f"[{d['ci_low']:.4f}, {d['ci_high']:.4f}]",
             ]
         )
         for r in refs:
             if r.get("dataset") != ds:
                 continue
-            eer, dcf = r.get("eer"), r.get("min_dcf")
+            eer = r.get("eer")
             rows.append(
                 [
                     str(r["name"]),
                     ds,
                     "-" if eer is None else f"{eer:.2f}",
-                    "-",
-                    "-" if dcf is None else f"{dcf:.4f}",
                     "-",
                 ]
             )
@@ -256,40 +270,59 @@ def main() -> None:
     parser.add_argument("--trials", type=int, default=N_TRIALS)
     parser.add_argument("--samples", type=int, default=N_SAMPLES)
     parser.add_argument("--seed", type=int, default=RANDOM_SEED)
-    parser.add_argument("--ckpt", type=Path, default=CKPT_PATH)
+    parser.add_argument("--ckpts", type=Path, nargs="+", default=CKPT_PATHS)
     parser.add_argument("--confidence", type=float, default=CONFIDENCE)
     parser.add_argument("--refs", type=Path, default=REFERENCE_JSON)
     parser.add_argument("--out", type=Path, default=OUTPUT_DIR)
     args = parser.parse_args()
+    bootstrap_tag = f"bootstrap_seed{args.seed}"
 
     print(f"Device: {DEVICE} | torch.cuda.is_available(): {torch.cuda.is_available()}")
     if torch.cuda.is_available():
         print(f"GPU: {torch.cuda.get_device_name(0)}")
 
     testsets = [resolve_testset(k) for k in args.datasets]
-    model = None
-    summary_rows: list[dict] = []
     args.out.mkdir(parents=True, exist_ok=True)
 
-    for ts in testsets:
-        cache_csv = args.out / f"scores_{ts.name}.csv"
-        if model is None and not cache_csv.exists():
-            model = load_model(args.ckpt, DEVICE)
-            print(f"Model parameters on: {next(model.parameters()).device}")
-        df = score_testset(model, ts, DEVICE, cache_csv)
+    for ckpt_path in args.ckpts:
+        checkpoint_tag = f"{ckpt_path.parent.name}_{ckpt_path.stem}"
+        model = None
+        summary_rows: list[dict] = []
 
-        trials = bootstrap(df, args.trials, args.samples, args.seed)
-        trials.to_csv(args.out / f"trials_{ts.name}.csv", index=False)
-        summary_rows.extend(summarize(trials, ts.name, args.confidence))
+        print(f"\n評估權重: {ckpt_path}")
+        for ts in testsets:
+            cache_csv = args.out / f"scores_{ts.name}_{checkpoint_tag}.csv"
+            if model is None and not cache_csv.exists():
+                model = load_model(ckpt_path, DEVICE)
+                print(f"Model parameters on: {next(model.parameters()).device}")
+            df = score_testset(model, ts, DEVICE, cache_csv)
 
-        print(f"\n[{ts.name}] 總配對數 {len(df)}，每次重複抽取 {args.samples} 筆，共 {args.trials} 次")
-        print(trials.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
+            g_eer = compute_eer_percent(df["score"].to_numpy(), df["label"].to_numpy().astype(int))
+            global_metrics = {"eer": g_eer}
+            print(f"\n[{ts.name}] 全局 (全部 {len(df)} 對): EER = {g_eer:.4f}%")
 
-    summary = pd.DataFrame(summary_rows)
-    summary.to_csv(args.out / "ci_summary.csv", index=False)
-    print("\n" + summary.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
+            trials = bootstrap(df, args.trials, args.samples, args.seed)
+            trials.to_csv(
+                args.out / f"trials_{ts.name}_{checkpoint_tag}_{bootstrap_tag}.csv",
+                index=False,
+            )
+            summary_rows.extend(summarize(trials, ts.name, args.confidence, global_metrics))
 
-    plot_table(summary, load_references(args.refs), args.out / "ci_table.svg", args.confidence)
+            print(f"[{ts.name}] 每次重複抽取 {args.samples} 筆，共 {args.trials} 次")
+
+        summary = pd.DataFrame(summary_rows)
+        summary.to_csv(
+            args.out / f"ci_summary_{checkpoint_tag}_{bootstrap_tag}.csv",
+            index=False,
+        )
+        print("\n" + summary.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
+
+        plot_table(
+            summary,
+            load_references(args.refs),
+            args.out / f"ci_table_{checkpoint_tag}_{bootstrap_tag}.svg",
+            args.confidence,
+        )
     print(f"\n✓ 結果已儲存至 {args.out}")
 
 

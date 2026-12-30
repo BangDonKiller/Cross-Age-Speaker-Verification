@@ -98,6 +98,8 @@ python ECAPA-TDNN_siamese_full_finetune_train.py
 
 CrossGapEnsemble 使用多個 expert、動態 router 與 router guidance loss：
 
+![Dynamic ensemble architecture](dynamic_ensemble_architecture.svg)
+
 ```bash
 python dynamic_ensemble_train.py
 ```
